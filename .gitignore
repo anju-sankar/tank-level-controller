@@ -1,0 +1,16 @@
+build/
+dist/
+debug/
+nbproject/private/
+nbproject/Makefile-*.mk
+nbproject/Package-*.bash
+*.o
+*.elf
+*.hex
+*.cof
+*.map
+*.lst
+*.p1
+*.pre
+*.log
+*.tmp
