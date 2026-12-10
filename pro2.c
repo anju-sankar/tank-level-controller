@@ -12,23 +12,27 @@
 #pragma config WRT = OFF
 #pragma config CP = OFF
 
-// LCD connections (4-bit mode: D4-D7 on RD4-RD7)
+// LCD connections (4-bit mode: D4-D7 on RC2-RC5)
 #define RS RC0
 #define EN RC1
 
-// Output connections
-#define PUMP_RELAY RC2
-#define ALARM_LED RC3
-#define BUZZER RC4
+// L293D motor driver connections
+#define MOTOR_IN1 RD0
+#define MOTOR_IN2 RD1
+#define MOTOR_EN1 RD2
+
+// Alarm output connection
+#define ALARM_LED RC7
+#define BUZZER    RD3
 
 // Input connections
-#define MANUAL_SWITCH RB0
+#define MANUAL_SWITCH  RB0
 #define DRY_RUN_SWITCH RB1
 
 // Water level thresholds
 #define PUMP_START_LEVEL 30
-#define PUMP_STOP_LEVEL 80
-#define OVERFLOW_LEVEL 95
+#define PUMP_STOP_LEVEL  40
+#define OVERFLOW_LEVEL   45
 
 // Pump state
 unsigned char pumpState = 0;
@@ -51,10 +55,12 @@ void LCD_Pulse_Enable(void)
     __delay_us(100);
 }
 
-// Write upper 4 bits (bits 7..4) to RD7..RD4 without disturbing RD3..RD0
+// Write upper 4 bits (bits 7..4) of nibble to RC5..RC2 (D7..D4)
+// Preserves RC7..RC6 and RC1..RC0
 void LCD_Write_Nibble(unsigned char nibble)
 {
-    PORTD = (PORTD & 0x0F) | (nibble & 0xF0);
+    unsigned char bits = (nibble >> 2) & 0x3C; // Map bits 7..4 into bit positions 5..2
+    PORTC = (PORTC & ~0x3C) | bits;
     LCD_Pulse_Enable();
 }
 
@@ -90,13 +96,11 @@ void LCD_Data(unsigned char data)
 // LCD 4-bit initialization
 void LCD_Init(void)
 {
-    TRISD &= 0x0F; // RD4-RD7 as outputs
-    TRISC0 = 0;    // RS
-    TRISC1 = 0;    // EN
+    TRISC &= ~0x3F; // RC0-RC5 as outputs (RS, EN, D4-D7)
 
     RS = 0;
     EN = 0;
-    PORTD &= 0x0F;
+    PORTC &= ~0x3F;
 
     __delay_ms(20); // Wait >15ms after power-up
 
@@ -138,7 +142,7 @@ void LCD_Number(unsigned int num)
     LCD_Data((num % 10) + '0');
 }
 
-// Pump control logic
+// Pump control logic via L293D (RD0=IN1, RD1=IN2, RD2=EN1)
 void Pump_Control(unsigned char level,
                   unsigned char dryRun,
                   unsigned char manualMode)
@@ -171,7 +175,18 @@ void Pump_Control(unsigned char level,
         }
     }
 
-    PUMP_RELAY = pumpState;
+    if (pumpState)
+    {
+        MOTOR_IN1 = 1;
+        MOTOR_IN2 = 0;
+        MOTOR_EN1 = 1;
+    }
+    else
+    {
+        MOTOR_IN1 = 0;
+        MOTOR_IN2 = 0;
+        MOTOR_EN1 = 0;
+    }
 }
 
 void main(void)
@@ -182,15 +197,15 @@ void main(void)
     unsigned char manualMode;
 
     // Port direction configuration
-    TRISA0 = 1;    // RA0/AN0 analog input
-    TRISC = 0x00;  // RC0-RC7 outputs (keep unused pins driven low)
-    TRISD &= 0x0F; // RD4-RD7 outputs
-    TRISB0 = 1;    // Manual switch input
-    TRISB1 = 1;    // Dry-run switch input
+    TRISA0 = 1;     // RA0/AN0 analog input
+    TRISC  = 0x00;  // RC0-RC7 outputs (LCD & alarm)
+    TRISD &= ~0x0F; // RD0 (IN1), RD1 (IN2), RD2 (EN1),rD3-BUZZER as outputs
+    TRISB0 = 1;     // Manual switch input
+    TRISB1 = 1;     // Dry-run switch input
 
     // Initialize outputs
     PORTC = 0x00;
-    PORTD &= 0x0F;
+    PORTD &= ~0x07;
 
     // Right-justified result, AN0 analog, others digital
     ADCON1 = 0x8E;
@@ -201,7 +216,8 @@ void main(void)
     LCD_Init();
 
     LCD_Command(0x80);
-    LCD_String("TANK CONTROLLER");
+    LCD_String("TANK CONTROLLER"); 
+    
 
     __delay_ms(1500);
 
@@ -220,7 +236,7 @@ void main(void)
         // Execute pump control
         Pump_Control(waterLevel, dryRun, manualMode);
 
-        // Update alarm LED and buzzer
+        // Update alarm LED and buzzer (both driven by RC7)
         if (dryRun || waterLevel >= OVERFLOW_LEVEL)
         {
             ALARM_LED = 1;
